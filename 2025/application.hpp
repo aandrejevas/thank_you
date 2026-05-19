@@ -1,18 +1,16 @@
 #pragma once
 
 #include "../AA/include/AA/metaprogramming/general.hpp"
-#include "../AA/include/AA/container/constified.hpp"
 #include "../AA/include/AA/container/managed.hpp"
 #include "../AA/include/AA/algorithm/arithmetic.hpp"
 #include "../AA/include/AA/container/fixed_vector.hpp"
+#include "../AA/include/AA/system/error.hpp"
+#include "../AA/include/AA/system/try.hpp"
 #include "utils.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
 #include <SDL3_image/SDL_image.h>
-
-#include <cstdio>
-#include <format>
 
 
 
@@ -29,14 +27,14 @@ namespace {
 			screenshot_extension = ".jpeg\0"sv;
 
 		// Objects destroyed in reverse order of declaration.
-		aa::managed<std::FILE *, std::fclose> log_file;
+		aa::managed<aa::lift_t<std::fclose>> log_file;
 		aa::shallowly_managed<SDL_Window *> window;
 		aa::shallowly_managed<SDL_Renderer *> renderer;
-		aa::managed<TTF_Font *, TTF_CloseFont> font;
-		aa::managed<SDL_Texture *, SDL_DestroyTexture> texture;
-		aa::managed<SDL_Surface *, SDL_DestroySurface> is_text_srf;
+		aa::managed<aa::lift_t<TTF_CloseFont>> font;
+		aa::managed<aa::lift_t<SDL_DestroyTexture>> texture;
+		aa::managed<aa::lift_t<SDL_DestroySurface>> is_text_srf;
 		aa::shallowly_managed<uint32_t *> pixels;
-		aa::managed<SDL_Semaphore *, SDL_DestroySemaphore> sem_block_thread;
+		aa::managed<aa::lift_t<SDL_DestroySemaphore>> sem_block_thread;
 		aa::shallowly_managed<SDL_Thread *> worker_thread;
 
 		bool
@@ -50,7 +48,7 @@ namespace {
 		aa::fixed_vector<char> screenshot_name;
 		aa::fixed_vector<uint32_t> neighbors, good_neighbors;
 
-		std::array<bool, aa::representable_values_v<aa::triplet<std::byte>>> color_used;
+		std::array<bool, aa::get_representable_values<aa::triplet<std::byte>>()> color_used;
 
 		// https://oeis.org/A005875
 		static constexpr std::array num_of_ways = std::to_array<size_t>({
@@ -197,9 +195,9 @@ namespace {
 
 				return std::ranges::all_of(color_addends, [&](const uint32_t addend) -> bool {
 					return (
-						aa::pow(aa::unsign(std::abs(aa::sign(aa::cast<uint32_t>(aa::cast<int8_t>(red(addend))))))) +
-						aa::pow(aa::unsign(std::abs(aa::sign(aa::cast<uint32_t>(aa::cast<int8_t>(green(addend))))))) +
-						aa::pow(aa::unsign(std::abs(aa::sign(aa::cast<uint32_t>(aa::cast<int8_t>(blue(addend)))))))
+						aa::pow(aa::unsign(std::abs(aa::sign(aa::init<uint32_t>(aa::init<int8_t>(red(addend))))))) +
+						aa::pow(aa::unsign(std::abs(aa::sign(aa::init<uint32_t>(aa::init<int8_t>(green(addend))))))) +
+						aa::pow(aa::unsign(std::abs(aa::sign(aa::init<uint32_t>(aa::init<int8_t>(blue(addend)))))))
 					) == sums_of_three_squares[aa::unsign(index)];
 				});
 			});
@@ -231,16 +229,16 @@ namespace {
 					uint32_t & curr_color = pixels[curr_index];
 
 					// Find nearest color
-					std::ranges::any_of(std::views::iota(1u), [&](const uint32_t extent) -> bool {
+					std::ignore = std::ranges::any_of(std::views::iota(1u), [&](const uint32_t extent) -> bool {
 						return std::ranges::any_of(color_addends_lists, [&](const std::span<uint32_t> color_addends) -> bool {
 							return std::ranges::any_of(color_addends, [&](uint32_t & addend) -> bool {
 								std::ranges::swap(addend, (&addend)[random(std::to_address(color_addends.end()) - &addend)]);
 
-								const uint32_t r = red(curr_color) + (extent * aa::cast<uint32_t>(aa::cast<int8_t>(red(addend))));
+								const uint32_t r = red(curr_color) + (extent * aa::init<uint32_t>(aa::init<int8_t>(red(addend))));
 								if (r > 0xFFu) return false;
-								const uint32_t g = green(curr_color) + (extent * aa::cast<uint32_t>(aa::cast<int8_t>(green(addend))));
+								const uint32_t g = green(curr_color) + (extent * aa::init<uint32_t>(aa::init<int8_t>(green(addend))));
 								if (g > 0xFFu) return false;
-								const uint32_t b = blue(curr_color) + (extent * aa::cast<uint32_t>(aa::cast<int8_t>(blue(addend))));
+								const uint32_t b = blue(curr_color) + (extent * aa::init<uint32_t>(aa::init<int8_t>(blue(addend))));
 								if (b > 0xFFu) return false;
 
 								const uint32_t new_col = ((r << 16) | (g << 8) | (b << 0));
@@ -274,7 +272,7 @@ namespace {
 				} while (!neighbors.empty() || !good_neighbors.empty());
 
 				// Stop working
-				E(SDL_PushEvent(&event));
+				std::ignore = E(SDL_PushEvent(&event));
 				SDL_WaitSemaphore(sem_block_thread);
 			} while (is_working);
 
@@ -282,92 +280,73 @@ namespace {
 		}
 
 	public:
-		constexpr SDL_AppResult init(const int argc, const char * const * const) & {
+		constexpr SDL_AppResult init(const int argc, const char * const * const) &
+		{
 			// Negalime naudoti SDL numatytos funkcijos, nes ji labai neoptimali ir neišvengiamai spausdina \r\n.
 			// Negalime rašyti į failo galą, nes tada reiktų failo valymo strategijos.
-			E<error_kind::bad_log>(log_file = std::freopen("SDL_Log.log", "wb", stdout));
-			std::setbuf(stdout, nullptr);
+			std::ignore = E<error_kind::bad_log>(log_file = std::freopen("SDL_Log.log", "wb", stdout));
+			std::ignore = E<error_kind::bad_argv>(argc == 1);
+			std::ignore = E<error_kind::info>(false);
 
 			SDL_SetLogOutputFunction([](void * const, const int c, const SDL_LogPriority p, const char * const m) static -> void {
-				E(false, c, p, m);
+				std::ignore = E(false, c, p, m);
 			}, nullptr);
 
-			E<error_kind::bad_argv>(argc == 1);
-			// E<error_kind::info>(false);
+			AA_OR_EXTRACT(E<error_kind::bad_data>(validate_data()));
 
-			if (E<error_kind::bad_data>(validate_data())) return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(SDL_SetHint(SDL_HINT_RENDER_DRIVER, "vulkan")));
+			AA_OR_EXTRACT(E(SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "waitevent")));
 
+			AA_OR_EXTRACT(E(SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING, title.data())));
+			AA_OR_EXTRACT(E(SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_VERSION_STRING, "1.0")));
+			AA_OR_EXTRACT(E(SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_CREATOR_STRING, "Aleksandras Andrejevas")));
+			AA_OR_EXTRACT(E(SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_URL_STRING, "https://github.com/aandrejevas")));
 
-			if (E(SDL_SetHint(SDL_HINT_RENDER_DRIVER, "vulkan")))			return SDL_APP_FAILURE;
-			if (E(SDL_SetHint(SDL_HINT_MAIN_CALLBACK_RATE, "waitevent")))	return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(SDL_InitSubSystem(SDL_INIT_VIDEO)));
+			AA_OR_EXTRACT(E(TTF_Init()));
 
-			if (E(SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_NAME_STRING, title.data())))	return SDL_APP_FAILURE;
-			if (E(SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_VERSION_STRING, "1.0")))		return SDL_APP_FAILURE;
-			if (E(SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_CREATOR_STRING, "Aleksandras Andrejevas")))		return SDL_APP_FAILURE;
-			if (E(SDL_SetAppMetadataProperty(SDL_PROP_APP_METADATA_URL_STRING, "https://github.com/aandrejevas")))	return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(SDL_CreateWindowAndRenderer(title.data(), 0, 0, SDL_WINDOW_FULLSCREEN, &window.acquire(), &renderer.acquire())));
 
-			if (E(SDL_InitSubSystem(SDL_INIT_VIDEO)))	return SDL_APP_FAILURE;
-			if (E(TTF_Init()))							return SDL_APP_FAILURE;
-
-			if (E(SDL_CreateWindowAndRenderer(title.data(), 0, 0, SDL_WINDOW_FULLSCREEN, &window.acquire(), &renderer.acquire())))
-				return SDL_APP_FAILURE;
-
-
-			if (E(SDL_GetWindowSizeInPixels(window, std::bit_cast<int *>(&width), std::bit_cast<int *>(&height))))
-				return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(SDL_GetWindowSizeInPixels(window, std::bit_cast<int *>(&width), std::bit_cast<int *>(&height))));
 			pixel_count = width * height;
 
-			if (E(texture = SDL_CreateTexture(renderer, SDL_PixelFormat::SDL_PIXELFORMAT_UNKNOWN,
-				SDL_TextureAccess::SDL_TEXTUREACCESS_STREAMING, aa::sign(width), aa::sign(height)))
-			) return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(texture = SDL_CreateTexture(renderer, SDL_PixelFormat::SDL_PIXELFORMAT_UNKNOWN,
+				SDL_TextureAccess::SDL_TEXTUREACCESS_STREAMING, aa::sign(width), aa::sign(height))));
 
+			AA_OR_EXTRACT(E(font = TTF_OpenFont("C:\\Windows\\Fonts\\Ruler Stencil Heavy.ttf", 980)));
 
-			if (E(font = TTF_OpenFont("C:\\Windows\\Fonts\\Ruler Stencil Heavy.ttf", 980)))
-				return SDL_APP_FAILURE;
-
-			const aa::managed<SDL_Surface *, SDL_DestroySurface> text =
+			const aa::managed<aa::lift_t<SDL_DestroySurface>> text =
 				TTF_RenderText_Solid(font, display_text.data(), display_text.size(), {255, 255, 255, SDL_ALPHA_OPAQUE});
-			if (E(text.has_ownership())) return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(text.has_ownership()));
 
 			const std::optional bbox = get_text_bbox(font, display_text);
-			if (E(bbox.has_value())) return SDL_APP_FAILURE;
-
+			AA_OR_EXTRACT(E(bbox.has_value()));
 
 			SDL_Surface * const pixels_srf = aa::make_if([&](SDL_Surface *& s) -> bool {
 				return SDL_LockTextureToSurface(texture, nullptr, &s);
 			});
-			if (E(pixels_srf)) return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(pixels_srf));
 
-			if (E(SDL_BlitSurface(text, &*bbox, pixels_srf, &aa::stay(SDL_Rect{
-				(texture->w - bbox->w) / 2,
-				(texture->h - bbox->h) / 2, 0, 0})))) return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(SDL_BlitSurface(text, &*bbox, pixels_srf, &aa::stay(SDL_Rect{
+					(texture->w - bbox->w) / 2,
+					(texture->h - bbox->h) / 2, 0, 0
+				}))));
 
-			if (E((is_text_srf = SDL_ConvertSurface(pixels_srf, SDL_PixelFormat::SDL_PIXELFORMAT_RGB332)).has_ownership()))
-				return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E((is_text_srf = SDL_ConvertSurface(pixels_srf, SDL_PixelFormat::SDL_PIXELFORMAT_RGB332))));
 
 			// Be šitų eilučių Segmentation fault.
 			SDL_UnlockTexture(texture);
-			if (E(SDL_LockTexture(texture, nullptr, std::bit_cast<void **>(&pixels.acquire()), &aa::stay<int>())))
-				return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E(SDL_LockTexture(texture, nullptr, std::bit_cast<void **>(&pixels.acquire()), &aa::stay<int>())));
 
+			AA_OR_EXTRACT(E((neighbors = {pixel_count}).has_ownership()));
+			AA_OR_EXTRACT(E((good_neighbors = {pixel_count}).has_ownership()));
 
-			if (E((neighbors = {{pixel_count}}).has_ownership())) return SDL_APP_FAILURE;
-			if (E((good_neighbors = {{pixel_count}}).has_ownership())) return SDL_APP_FAILURE;
+			AA_OR_EXTRACT(E((sem_block_thread = SDL_CreateSemaphore(0))));
+			AA_OR_EXTRACT(E((worker_thread = SDL_CreateThread([](void * const appstate) static -> int {
+				return std::bit_cast<application *>(appstate)->work(); }, "worker_thread", this))));
 
-			if (E(sem_block_thread = SDL_CreateSemaphore(0)))
-				return SDL_APP_FAILURE;
-
-			if (E(worker_thread = SDL_CreateThread([](void * const appstate) static -> int {
-				return std::bit_cast<application *>(appstate)->work();
-			}, "worker_thread", this)))
-				return SDL_APP_FAILURE;
-
-
-			if (E(SDL_CreateDirectory(output_dir.data()))) return SDL_APP_FAILURE;
-			if (E((screenshot_name = {100 + output_dir.size(), output_dir}).has_ownership())) return SDL_APP_FAILURE;
-
-			// Reikia šito kitaip teksto nenupiešia, nupiešia tik foną.
-			// E(SDL_RenderPresent(renderer));
+			AA_OR_EXTRACT(E(SDL_CreateDirectory(output_dir.data())));
+			AA_OR_EXTRACT(E((screenshot_name = {100 + output_dir.size(), output_dir}).has_ownership()));
 
 			return SDL_APP_CONTINUE;
 		}
@@ -397,8 +376,7 @@ namespace {
 				case SDLK_R:
 					if (!is_working && !event.key.repeat) {
 						is_working = true;
-						if (E(SDL_LockTexture(texture, nullptr, std::bit_cast<void **>(&pixels.acquire()), &aa::stay<int>())))
-							return SDL_APP_FAILURE;
+						AA_OR_EXTRACT(E(SDL_LockTexture(texture, nullptr, std::bit_cast<void **>(&pixels.acquire()), &aa::stay<int>())));
 
 						SDL_SignalSemaphore(sem_block_thread);
 					}
@@ -419,7 +397,7 @@ namespace {
 		constexpr SDL_AppResult iterate() & {
 			if (std::exchange(should_draw, false)) {
 				// Draw
-				E(SDL_RenderTexture(renderer, texture, nullptr, nullptr));
+				std::ignore = E(SDL_RenderTexture(renderer, texture, nullptr, nullptr));
 
 
 				switch (std::exchange(should_take_screenshot, false)) {
@@ -432,13 +410,13 @@ namespace {
 					std::ranges::copy(screenshot_extension, out);
 
 					// https://gigi.nullneuron.net/gigilabs/saving-screenshots-in-sdl2/
-					const aa::managed<SDL_Surface *, SDL_DestroySurface> screenshot = SDL_RenderReadPixels(renderer, nullptr);
-					if (E(screenshot.has_ownership())) break;
-					E(IMG_SaveJPG(screenshot, std::as_const(screenshot_name).data(), 100));
+					const aa::managed<aa::lift_t<SDL_DestroySurface>> screenshot = SDL_RenderReadPixels(renderer, nullptr);
+					AA_OR_BREAK(E(screenshot.has_ownership()));
+					AA_OR_BREAK(E(IMG_SaveJPG(screenshot, std::as_const(screenshot_name).data(), 100)));
 				}
 
 
-				E(SDL_RenderPresent(renderer));
+				std::ignore = E(SDL_RenderPresent(renderer));
 			}
 			return SDL_APP_CONTINUE;
 		}
@@ -447,10 +425,9 @@ namespace {
 			if (worker_thread.has_ownership()) {
 				is_working = false;
 				SDL_SignalSemaphore(sem_block_thread);
-				if (E<error_kind::bad_thread>(!aa::make([&](int & status) -> void {
+				AA_OR_EXTRACT(E<error_kind::bad_thread>(!aa::make([&](int & status) -> void {
 					SDL_WaitThread(worker_thread, &status);
-				})))
-					return SDL_APP_FAILURE;
+				})));
 			}
 			// E<error_kind::bad_data>(validate_data());
 			return SDL_APP_SUCCESS;
