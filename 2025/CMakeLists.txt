@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 4.1)
+cmake_minimum_required(VERSION 4.5...99.0)
 
 project(main VERSION 1.0 LANGUAGES CXX)
 

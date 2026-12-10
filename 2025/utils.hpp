@@ -27,14 +27,14 @@ constexpr X random(const X x) {
 template<std::same_as<void> = void>
 constexpr std::optional<SDL_Rect> get_text_bbox(TTF_Font * const font, const std::string_view text) {
 	using metrics_t = aa::quintet<int>;
-	constexpr auto [...I] = aa::c<std::make_index_sequence<aa::get_tuple_size<metrics_t>()>>();
+	constexpr auto [...I] = aa::get_index_sequence<aa::get_tuple_size<metrics_t>()>();
 
 	int text_w = 0, left = 0, top = aa::numeric_min, bottom = aa::numeric_max;
 	const char * pstr = text.data();
 
 	while (const uint32_t codepoint = SDL_StepUTF8(&pstr, nullptr)) {
 		const std::optional metrics = aa::make_opt([&](metrics_t & m) {
-			return TTF_GetGlyphMetrics(font, codepoint, &m[aa::c<aa::constant<I>>()]...);
+			return TTF_GetGlyphMetrics(font, codepoint, &m[aa::get_cw<I>()]...);
 		});
 		if (!metrics) return std::nullopt;
 		const auto & [min_x, max_x, min_y, max_y, advance] = *metrics;
@@ -61,29 +61,43 @@ constexpr std::optional<SDL_DateTime> get_current_date() {
 }
 
 namespace error_kind {
+	constexpr std::string_view start = "Program start";
+	constexpr std::string_view end = "Program end";
+	constexpr std::string_view ignore = "";
+	constexpr std::string_view bad_argv = "Wrong parameters provided to program";
+
 	constexpr std::string_view none;
-	constexpr std::string_view info = "Info";
-	constexpr std::string_view bad_log = "Wrong parameters provided to program";
-	constexpr std::string_view bad_argv = "Could not open the log file";
+	constexpr std::string_view bad_log = "Could not open the log file";
 	constexpr std::string_view bad_data = "Data is incorrect";
 	constexpr std::string_view bad_color = "Failed to find a valid color";
 	constexpr std::string_view bad_thread = "Thread failed";
 }
 
-template<const std::string_view & ERROR_MSG = error_kind::none>
+// TODO: https://www.open-std.org/jtc1/sc22/wg21/docs/papers/2025/p3861r0.pdf
+template<const std::string_view & ERROR_MSG = error_kind::none, aa::not_cvr_bool_testable C, aa::unwrappable_for_log F = std::identity>
 constexpr auto E(
-	const bool cond,
-	const int category = SDL_LogCategory::SDL_LOG_CATEGORY_APPLICATION,
+	C && cond,
+	F && f = aa::default_value,
+	const SDL_LogCategory category = SDL_LogCategory::SDL_LOG_CATEGORY_APPLICATION,
 	const SDL_LogPriority priority = SDL_LogPriority::SDL_LOG_PRIORITY_ERROR,
-	const char * const msg = nullptr,
 	std::source_location && l = std::source_location::current())
 {
-	return aa::alway(cond, SDL_APP_FAILURE, ([=](std::FILE * const s) {
-		if constexpr (ERROR_MSG.data() != nullptr) {
+	using namespace error_kind;
+	constexpr bool CHECKING_ERROR = !aa::get_index_alike<&ERROR_MSG, &start, &end, &ignore, &bad_argv, &bad_log>().has_value();
+
+	const auto inner_f = ([&] {
+		if constexpr (ERROR_MSG.data() != nullptr && ERROR_MSG.size() != 0) {
 			SDL_SetError("%s", ERROR_MSG.data());
 		}
-		std::print(s, "{}. Category: {}. Priority: {}.",
-			msg ? msg : SDL_GetError(), aa::unsign(category), aa::unsign(priority));
-	}),
-		stdout, std::move(l));
+		std::print("{}. Category: {}. Priority: {}. ",
+			SDL_GetError(), aa::unsign(category), aa::unsign(priority));
+
+		aa::unwrap_log(aa::with_stacktrace<CHECKING_ERROR>(AA_FWD(f)));
+	});
+
+	if constexpr (!CHECKING_ERROR) {
+		return aa::alway_opt(std::move(cond), inner_f, stdout, std::move(l));
+	} else {
+		return aa::alway_exp(std::move(cond), SDL_APP_FAILURE, inner_f, stdout, std::move(l));
+	}
 }

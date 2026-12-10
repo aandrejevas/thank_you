@@ -5,28 +5,40 @@
 
 
 
-constexpr application * get(void * const appstate)
+template<auto F, class T = aa::member_pointer_class_t<aa::t<F>>, class... A>
+	requires (aa::get_index<F, &T::init, &T::event, &T::iterate, &T::quit>().has_value())
+constexpr decltype(auto) process(void * const appstate, A&&... args)
 {
-	return std::bit_cast<application *>(appstate);
-}
+	T & app = *std::bit_cast<T *>(appstate);
 
-template<auto F, class... A>
-constexpr SDL_AppResult process(void * const appstate, A&&... args)
-{
-	application & app = *get(appstate);
-	switch ((app.*F)(std::forward<A>(args)...)) {
-	case SDL_APP_CONTINUE: return SDL_APP_CONTINUE;
-	case SDL_APP_SUCCESS: return (app.quit() == SDL_APP_FAILURE ? SDL_APP_FAILURE : SDL_APP_SUCCESS);
-	default: return (app.quit(), SDL_APP_FAILURE);
+	if constexpr (aa::get_index<F, &T::quit>().has_value()) {
+		(app.*F)(AA_FWD(args)...);
+		return *std::bit_cast<aa::aligned_storage<T> *>(appstate);
+
+	} else {
+		switch ((app.*F)(AA_FWD(args)...))
+		{
+		case SDL_APP_CONTINUE:
+			return SDL_APP_CONTINUE;
+
+		case SDL_APP_SUCCESS:
+			return (app.cleanup() == SDL_APP_FAILURE ? SDL_APP_FAILURE : SDL_APP_SUCCESS);
+
+		case SDL_APP_FAILURE:
+			return (app.cleanup(), SDL_APP_FAILURE);
+
+		default:
+			std::unreachable();
+		}
 	}
 }
 
 
 constexpr SDL_AppResult SDL_AppInit(void ** const appstate, const int argc, char ** const argv)
 {
-	alignas(application) constinit static std::array<std::byte, sizeof(application)> buffer;
+	constinit static aa::aligned_storage<application> buffer;
 
-	return process<&application::init>(std::ranges::construct_at(get(*appstate = buffer.data())), argc, argv);
+	return process<&application::init>((*appstate = buffer.construct()), argc, argv);
 }
 
 
@@ -42,9 +54,9 @@ constexpr SDL_AppResult SDL_AppIterate(void * const appstate)
 }
 
 
-constexpr void SDL_AppQuit(void * const appstate, const SDL_AppResult)
+constexpr void SDL_AppQuit(void * const appstate, const SDL_AppResult result)
 {
-	std::ranges::destroy_at(get(appstate));
+	process<&application::quit>(appstate, result).destroy();
 
 	while (TTF_WasInit()) {
 		TTF_Quit();

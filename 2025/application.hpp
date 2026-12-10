@@ -4,6 +4,7 @@
 #include "../AA/include/AA/container/managed.hpp"
 #include "../AA/include/AA/algorithm/arithmetic.hpp"
 #include "../AA/include/AA/container/fixed_vector.hpp"
+#include "../AA/include/AA/container/aligned_storage.hpp"
 #include "../AA/include/AA/system/error.hpp"
 #include "../AA/include/AA/system/try.hpp"
 #include "utils.hpp"
@@ -27,7 +28,6 @@ namespace {
 			screenshot_extension = ".jpeg\0"sv;
 
 		// Objects destroyed in reverse order of declaration.
-		aa::managed<aa::lift_t<std::fclose>> log_file;
 		aa::shallowly_managed<SDL_Window *> window;
 		aa::shallowly_managed<SDL_Renderer *> renderer;
 		aa::managed<aa::lift_t<TTF_CloseFont>> font;
@@ -272,7 +272,7 @@ namespace {
 				} while (!neighbors.empty() || !good_neighbors.empty());
 
 				// Stop working
-				std::ignore = E(SDL_PushEvent(&event));
+				E<error_kind::ignore>(SDL_PushEvent(&event));
 				SDL_WaitSemaphore(sem_block_thread);
 			} while (is_working);
 
@@ -284,12 +284,14 @@ namespace {
 		{
 			// Negalime naudoti SDL numatytos funkcijos, nes ji labai neoptimali ir neišvengiamai spausdina \r\n.
 			// Negalime rašyti į failo galą, nes tada reiktų failo valymo strategijos.
-			std::ignore = E<error_kind::bad_log>(log_file = std::freopen("SDL_Log.log", "wb", stdout));
-			std::ignore = E<error_kind::bad_argv>(argc == 1);
-			std::ignore = E<error_kind::info>(false);
+			// Nereikia uždaryti stdout, nes programos pabaigoje, automatiškai visi failai uždaromi.
+			E<error_kind::bad_log>(std::freopen("SDL_Log.log", "wb", stdout));
+			E<error_kind::start>(false);
+			E<error_kind::bad_argv>(argc == 1);
 
 			SDL_SetLogOutputFunction([](void * const, const int c, const SDL_LogPriority p, const char * const m) static -> void {
-				std::ignore = E(false, c, p, m);
+				SDL_SetError("%s", m);
+				E<error_kind::ignore>(false, aa::c<std::identity>(), std::bit_cast<SDL_LogCategory>(c), p);
 			}, nullptr);
 
 			AA_OR_EXTRACT(E<error_kind::bad_data>(validate_data()));
@@ -310,10 +312,10 @@ namespace {
 			AA_OR_EXTRACT(E(SDL_GetWindowSizeInPixels(window, std::bit_cast<int *>(&width), std::bit_cast<int *>(&height))));
 			pixel_count = width * height;
 
-			AA_OR_EXTRACT(E(texture = SDL_CreateTexture(renderer, SDL_PixelFormat::SDL_PIXELFORMAT_UNKNOWN,
+			texture = AA_OR_EXTRACT(E(SDL_CreateTexture(renderer, SDL_PixelFormat::SDL_PIXELFORMAT_UNKNOWN,
 				SDL_TextureAccess::SDL_TEXTUREACCESS_STREAMING, aa::sign(width), aa::sign(height))));
 
-			AA_OR_EXTRACT(E(font = TTF_OpenFont("C:\\Windows\\Fonts\\Ruler Stencil Heavy.ttf", 980)));
+			font = AA_OR_EXTRACT(E(TTF_OpenFont("C:\\Windows\\Fonts\\Ruler Stencil Heavy.ttf", 980)));
 
 			const aa::managed<aa::lift_t<SDL_DestroySurface>> text =
 				TTF_RenderText_Solid(font, display_text.data(), display_text.size(), {255, 255, 255, SDL_ALPHA_OPAQUE});
@@ -322,17 +324,16 @@ namespace {
 			const std::optional bbox = get_text_bbox(font, display_text);
 			AA_OR_EXTRACT(E(bbox.has_value()));
 
-			SDL_Surface * const pixels_srf = aa::make_if([&](SDL_Surface *& s) -> bool {
+			SDL_Surface * const pixels_srf = AA_OR_EXTRACT(E(aa::make_if([&](SDL_Surface *& s) -> bool {
 				return SDL_LockTextureToSurface(texture, nullptr, &s);
-			});
-			AA_OR_EXTRACT(E(pixels_srf));
+			})));
 
 			AA_OR_EXTRACT(E(SDL_BlitSurface(text, &*bbox, pixels_srf, &aa::stay(SDL_Rect{
 					(texture->w - bbox->w) / 2,
 					(texture->h - bbox->h) / 2, 0, 0
 				}))));
 
-			AA_OR_EXTRACT(E((is_text_srf = SDL_ConvertSurface(pixels_srf, SDL_PixelFormat::SDL_PIXELFORMAT_RGB332))));
+			is_text_srf = AA_OR_EXTRACT(E(SDL_ConvertSurface(pixels_srf, SDL_PixelFormat::SDL_PIXELFORMAT_RGB332)));
 
 			// Be šitų eilučių Segmentation fault.
 			SDL_UnlockTexture(texture);
@@ -341,9 +342,9 @@ namespace {
 			AA_OR_EXTRACT(E((neighbors = {pixel_count}).has_ownership()));
 			AA_OR_EXTRACT(E((good_neighbors = {pixel_count}).has_ownership()));
 
-			AA_OR_EXTRACT(E((sem_block_thread = SDL_CreateSemaphore(0))));
-			AA_OR_EXTRACT(E((worker_thread = SDL_CreateThread([](void * const appstate) static -> int {
-				return std::bit_cast<application *>(appstate)->work(); }, "worker_thread", this))));
+			sem_block_thread = AA_OR_EXTRACT(E(SDL_CreateSemaphore(0)));
+			worker_thread = AA_OR_EXTRACT(E(SDL_CreateThread([](void * const appstate) static -> int {
+				return std::bit_cast<application *>(appstate)->work(); }, "worker_thread", this)));
 
 			AA_OR_EXTRACT(E(SDL_CreateDirectory(output_dir.data())));
 			AA_OR_EXTRACT(E((screenshot_name = {100 + output_dir.size(), output_dir}).has_ownership()));
@@ -397,7 +398,7 @@ namespace {
 		constexpr SDL_AppResult iterate() & {
 			if (std::exchange(should_draw, false)) {
 				// Draw
-				std::ignore = E(SDL_RenderTexture(renderer, texture, nullptr, nullptr));
+				E<error_kind::ignore>(SDL_RenderTexture(renderer, texture, nullptr, nullptr));
 
 
 				switch (std::exchange(should_take_screenshot, false)) {
@@ -411,17 +412,17 @@ namespace {
 
 					// https://gigi.nullneuron.net/gigilabs/saving-screenshots-in-sdl2/
 					const aa::managed<aa::lift_t<SDL_DestroySurface>> screenshot = SDL_RenderReadPixels(renderer, nullptr);
-					AA_OR_BREAK(E(screenshot.has_ownership()));
-					AA_OR_BREAK(E(IMG_SaveJPG(screenshot, std::as_const(screenshot_name).data(), 100)));
+					AA_OR_BREAK(E<error_kind::ignore>(screenshot.has_ownership()));
+					AA_OR_BREAK(E<error_kind::ignore>(IMG_SaveJPG(screenshot, std::as_const(screenshot_name).data(), 100)));
 				}
 
 
-				std::ignore = E(SDL_RenderPresent(renderer));
+				E<error_kind::ignore>(SDL_RenderPresent(renderer));
 			}
 			return SDL_APP_CONTINUE;
 		}
 
-		constexpr SDL_AppResult quit() & {
+		constexpr SDL_AppResult cleanup() & {
 			if (worker_thread.has_ownership()) {
 				is_working = false;
 				SDL_SignalSemaphore(sem_block_thread);
@@ -429,8 +430,14 @@ namespace {
 					SDL_WaitThread(worker_thread, &status);
 				})));
 			}
-			// E<error_kind::bad_data>(validate_data());
+			// AA_OR_EXTRACT(E<error_kind::bad_data>(validate_data()));
 			return SDL_APP_SUCCESS;
+		}
+
+		constexpr void quit(const SDL_AppResult result) const & {
+			E<error_kind::end>(false, [&]() -> void {
+				std::print("Result: {}. ", result == SDL_APP_SUCCESS ? EXIT_SUCCESS : EXIT_FAILURE);
+			});
 		}
 	};
 }
